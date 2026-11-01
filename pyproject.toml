@@ -1,0 +1,32 @@
+[build-system]
+requires = ["flit_core >=3.2,<4"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "geochange"
+version = "0.0.1"
+description = "Detecting newly built areas in monthly satellite images (SpaceNet 7) with a Siamese CNN-Transformer."
+authors = [
+  { name = "Fatma Ajroud" },
+]
+license = { file = "LICENSE" }
+readme = "README.md"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License"
+]
+requires-python = "~=3.10.0"
+
+
+[tool.ruff]
+line-length = 99
+src = ["geochange"]
+include = ["pyproject.toml", "geochange/**/*.py"]
+
+[tool.ruff.lint]
+extend-select = ["I"]  # Add import sorting
+
+[tool.ruff.lint.isort]
+known-first-party = ["geochange"]
+force-sort-within-sections = true
+
