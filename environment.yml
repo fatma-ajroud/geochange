@@ -12,6 +12,7 @@ dependencies:
   - matplotlib
   - notebook
   - numpy
+  - pillow
   - pandas
   - scikit-learn
   - ruff

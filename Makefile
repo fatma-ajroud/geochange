@@ -64,7 +64,10 @@ create_environment:
 ## Make dataset
 .PHONY: data
 data: requirements
-	$(PYTHON_INTERPRETER) geochange/dataset.py
+	$(PYTHON_INTERPRETER) -m geochange.dataset summary
+	$(PYTHON_INTERPRETER) -m geochange.dataset months
+	$(PYTHON_INTERPRETER) -m geochange.dataset split
+	$(PYTHON_INTERPRETER) -m geochange.dataset unpack
 
 
 #################################################################################
