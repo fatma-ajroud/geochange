@@ -13,6 +13,7 @@ dependencies:
   - notebook
   - numpy
   - pillow
+  - rasterio
   - pandas
   - scikit-learn
   - ruff
