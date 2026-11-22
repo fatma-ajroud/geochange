@@ -199,3 +199,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Local tool folders and third-party reference files (cite them, do not commit them)
+notebooks/anaconda_projects/
+references/*.pdf
+references/*.ipynb
