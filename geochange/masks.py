@@ -1,4 +1,4 @@
-"""Turn SpaceNet 7 building outlines into change masks.
+"""Turn SpaceNet 7 building outlines into change masks, and cloud masks into ignore masks.
 
 A change mask is a picture with the size of the image: 1 where a NEW building stands, 0
 everywhere else. A building is new between month A and month B when it is present in B and
@@ -7,14 +7,23 @@ a month and comes back is therefore not new when it returns.
 
 Outlines come from the `labels_match_pix` folder: their coordinates are image pixels, with x
 counting columns to the right and y counting rows downwards, so no map projection is needed.
+
+An ignore mask tells the model which pixels to leave out. It comes from the cloud mask (UDM)
+of an image, where the value 255 marks an unusable pixel. In an ignore mask True means
+ignore and False means use. A month with no cloud mask file has nothing flagged, so nothing
+is ignored. For a pair of dates a pixel is ignored when either date flags it.
 """
 
 import json
 from pathlib import Path
 
+import numpy as np
+import rasterio
 from rasterio.features import rasterize
 
 from geochange.labels import ID_KEYS, MONTH_RE
+
+UNUSABLE = 255  # value of a cloud-mask (UDM) pixel that must not be used
 
 
 def load_polygons(aoi):
@@ -74,3 +83,46 @@ def change_mask(frames, earlier, later, shape):
         for geometry in geometries
     ]
     return rasterize(shapes, out_shape=shape, fill=0, dtype="uint8")
+
+
+def ignore_from_udm(udm):
+    """Return a Boolean mask: True for UDM pixels flagged as unusable (value 255)."""
+    return np.asarray(udm) == UNUSABLE
+
+
+def read_ignore_mask(path, image_shape):
+    """Read a UDM mask, returning an all-False mask if the file is missing.
+
+    `image_shape` is the (rows, columns) of the image the mask belongs to, and the returned
+    Boolean array has that shape. Raises ValueError if the file has a different shape.
+    """
+    path = Path(path)
+
+    if not path.exists():
+        return np.zeros(image_shape, dtype=bool)
+    with rasterio.open(path) as src:
+        udm = src.read(1)
+
+    if udm.shape != tuple(image_shape):
+        raise ValueError(f"UDM shape {udm.shape} does not match image shape {image_shape}.")
+    return ignore_from_udm(udm)
+
+
+def combine_pair_masks(mask_a, mask_b):
+    """Return pixels to ignore across a pair of dates.
+
+    A pixel is ignored if either date's ignore mask flags it. Both masks must be Boolean arrays
+    of the same shape. Raises TypeError for any other type, because a raw cloud mask (0 / 255)
+    would silently turn every non-zero value into True, and ValueError for different shapes.
+    """
+    mask_a = np.asarray(mask_a)
+    mask_b = np.asarray(mask_b)
+
+    if mask_a.dtype != bool or mask_b.dtype != bool:
+        raise TypeError(
+            f"Ignore masks must be Boolean, got {mask_a.dtype} and {mask_b.dtype}. "
+            "Turn a raw cloud mask into one with ignore_from_udm first."
+        )
+    if mask_a.shape != mask_b.shape:
+        raise ValueError(f"Mask shapes {mask_a.shape} and {mask_b.shape} do not match.")
+    return np.logical_or(mask_a, mask_b)

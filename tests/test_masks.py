@@ -2,8 +2,17 @@ import json
 
 import numpy as np
 import pytest
+import rasterio
+from rasterio.transform import from_origin
 
-from geochange.masks import change_mask, first_seen, load_polygons
+from geochange.masks import (
+    change_mask,
+    combine_pair_masks,
+    first_seen,
+    ignore_from_udm,
+    load_polygons,
+    read_ignore_mask,
+)
 
 M1, M2, M3 = (2018, 1), (2018, 2), (2018, 3)
 SHAPE = (6, 6)
@@ -108,3 +117,75 @@ def test_load_polygons_refuses_a_feature_without_an_id(tmp_path):
     path.write_text(json.dumps({"type": "FeatureCollection", "features": [feature]}))
     with pytest.raises(ValueError, match="Id"):
         load_polygons(tmp_path / "toy")
+
+
+def write_udm(path, values):
+    """Write a fake cloud mask: a one-band image holding `values` (rows x columns)."""
+    values = np.asarray(values, dtype=np.uint8)
+    rows, columns = values.shape
+    transform = from_origin(0, rows, 1, 1)  # one unit per pixel, so the file is georeferenced
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=rows,
+        width=columns,
+        count=1,
+        dtype="uint8",
+        transform=transform,
+    ) as dst:
+        dst.write(values, 1)
+    return path
+
+
+def test_only_the_value_255_is_ignored():
+    udm = np.array([[0, 255], [1, 254]], dtype=np.uint8)
+    expected = np.array([[False, True], [False, False]])
+    assert np.array_equal(ignore_from_udm(udm), expected)
+
+
+def test_an_ignore_mask_is_boolean_and_keeps_the_shape_of_the_cloud_mask():
+    mask = ignore_from_udm(np.zeros((3, 5), dtype=np.uint8))
+    assert mask.dtype == bool
+    assert mask.shape == (3, 5)
+
+
+def test_read_ignore_mask_reads_the_flagged_pixels_of_a_file(tmp_path):
+    path = write_udm(tmp_path / "udm.tif", [[0, 255, 0], [255, 0, 0]])
+    expected = np.array([[False, True, False], [True, False, False]])
+    assert np.array_equal(read_ignore_mask(path, (2, 3)), expected)
+
+
+def test_a_month_without_a_cloud_mask_file_ignores_nothing(tmp_path):
+    mask = read_ignore_mask(tmp_path / "missing.tif", (2, 3))
+    assert mask.dtype == bool
+    assert mask.shape == (2, 3)
+    assert not mask.any()
+
+
+def test_a_cloud_mask_of_the_wrong_size_is_refused(tmp_path):
+    path = write_udm(tmp_path / "udm.tif", [[0, 255, 0], [255, 0, 0]])
+    with pytest.raises(ValueError, match="does not match"):
+        read_ignore_mask(path, (3, 2))
+
+
+def test_a_pixel_flagged_on_either_date_is_ignored_in_the_pair():
+    date_a = np.array([[True, False, False, False]])
+    date_b = np.array([[False, True, False, False]])
+    expected = np.array([[True, True, False, False]])
+    assert np.array_equal(combine_pair_masks(date_a, date_b), expected)
+
+
+def test_pair_masks_of_different_sizes_are_refused():
+    with pytest.raises(ValueError, match="do not match"):
+        combine_pair_masks(np.zeros((2, 2), dtype=bool), np.zeros((2, 3), dtype=bool))
+
+
+def test_pair_masks_must_be_boolean():
+    # A raw cloud mask (0 / 255) or any other number would silently turn into True.
+    raw = np.array([[1, 0]], dtype=np.uint8)
+    boolean = np.zeros((1, 2), dtype=bool)
+    with pytest.raises(TypeError):
+        combine_pair_masks(raw, boolean)
+    with pytest.raises(TypeError):
+        combine_pair_masks(boolean, raw)
