@@ -35,6 +35,7 @@ from geochange.images import normalise, read_rgb
 from geochange.masks import change_mask, combine_pair_masks, load_polygons, read_ignore_mask
 from geochange.pairs import GAPS, pairs_for_split
 from geochange.patches import PATCH, TILE, cut_patch, pad_to_tile, patch_corners
+from geochange.sampling import positive_flags
 
 IMAGES_DIR = INTERIM_DATA_DIR / "images"
 LABELS_DIR = INTERIM_DATA_DIR / "labels" / "train"  # all 60 areas are stored under "train"
@@ -157,6 +158,7 @@ class PatchDataset:
         check_mask_files(images_dir, expected_masks)
         self.images_dir = Path(images_dir)
         self.changes_dir = Path(changes_dir)
+        self.split = split
         self.tile = tile
         self.patch = patch
         self.factor = factor
@@ -183,27 +185,54 @@ class PatchDataset:
     def __len__(self):
         return len(self.pairs) * len(self._corners)
 
+    def _load_masks(self, pair, shape_a=None, shape_b=None):
+        """Return the padded change and ignore masks of a pair.
+
+        `shape_a` and `shape_b` are the (rows, columns) of the two images. Without them the
+        size of the saved change mask is used, so no image has to be opened.
+        """
+        area, earlier, later = self.pairs[pair]
+        with np.load(change_path(self.changes_dir, area, earlier, later)) as stored:
+            change = stored["change"]
+        shape_a = change.shape if shape_a is None else tuple(shape_a)
+        shape_b = shape_a if shape_b is None else tuple(shape_b)
+        if change.shape != shape_a:
+            raise ValueError(
+                f"change mask {change.shape} does not fit its image {shape_a} "
+                f"for {area} {month_name(earlier)} to {month_name(later)}"
+            )
+        ignore = combine_pair_masks(
+            read_ignore_mask(udm_path(self.images_dir, area, earlier), shape_a),
+            read_ignore_mask(udm_path(self.images_dir, area, later), shape_b),
+        )
+        return (
+            pad_to_tile(change, self.tile),
+            pad_to_tile(ignore, self.tile, value=True),  # the padding strip is ignored
+        )
+
+    def masks(self, pair):
+        """Return (change, ignore) of pair number `pair` as tile-sized arrays, without images."""
+        return self._load_masks(pair)
+
+    def flags(self, min_pixels=1):
+        """Say for every example whether its patch holds a new building: a list of bools.
+
+        A new-building pixel counts only if it is not ignored, and a patch needs at least
+        `min_pixels` of them. The list follows the order of the examples, so it can go
+        straight into `sampling.draw_patches`.
+        """
+        flags = []
+        for pair in range(len(self.pairs)):
+            change, ignore = self.masks(pair)
+            flags.extend(positive_flags(change, ignore, self.tile, self.patch, min_pixels))
+        return flags
+
     def _load_pair(self, pair):
         area, earlier, later = self.pairs[pair]
         raw_a = read_rgb(image_path(self.images_dir, area, earlier))
         raw_b = read_rgb(image_path(self.images_dir, area, later))
-        with np.load(change_path(self.changes_dir, area, earlier, later)) as stored:
-            change = stored["change"]
-        if change.shape != raw_a.shape[-2:]:
-            raise ValueError(
-                f"change mask {change.shape} does not fit its image {raw_a.shape[-2:]} "
-                f"for {area} {month_name(earlier)} to {month_name(later)}"
-            )
-        ignore = combine_pair_masks(
-            read_ignore_mask(udm_path(self.images_dir, area, earlier), raw_a.shape[-2:]),
-            read_ignore_mask(udm_path(self.images_dir, area, later), raw_b.shape[-2:]),
-        )
-        return (
-            pad_to_tile(raw_a, self.tile),
-            pad_to_tile(raw_b, self.tile),
-            pad_to_tile(change, self.tile),
-            pad_to_tile(ignore, self.tile, value=True),  # the padding strip is ignored
-        )
+        change, ignore = self._load_masks(pair, raw_a.shape[-2:], raw_b.shape[-2:])
+        return pad_to_tile(raw_a, self.tile), pad_to_tile(raw_b, self.tile), change, ignore
 
     def _pair_arrays(self, pair):
         if pair in self._cache:
