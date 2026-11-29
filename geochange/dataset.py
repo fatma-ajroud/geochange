@@ -6,6 +6,7 @@ Run them from the project root with the conda environment active, in this order:
     python -m geochange.dataset months    # which months of each usable area are valid?
     python -m geochange.dataset split     # train / validation / test split of the areas
     python -m geochange.dataset unpack    # pull images and cloud masks out of the archive
+    python -m geochange.dataset changes   # draw and save the change mask of every pair (minutes)
     python -m geochange.dataset inspect <area folder>   # a text report on ONE area
 
 Where things live (see config.py): the original archive in data/raw, unpacked labels and
@@ -36,6 +37,9 @@ from geochange.labels import (
     load_frames,
     month_key,
 )
+from geochange.loader import CHANGES_DIR, build_change_masks
+from geochange.loader import LABELS_DIR as PAIR_LABELS_DIR
+from geochange.pairs import SPLITS, pairs_for_split
 from geochange.splits import DEFAULT_SEED, assign_splits, tile_xy
 
 LABELS_DIR = INTERIM_DATA_DIR / "labels"
@@ -419,6 +423,31 @@ def unpack(
         if not missing and not result["damaged"]:
             logger.success("Everything expected is there.")
     logger.info(f"Images are in {out}")
+
+
+# ---------------------------------------------------------------- changes
+@app.command()
+def changes(
+    images_dir: Annotated[Path, typer.Option(help="Folder with the unpacked images")] = IMAGES_DIR,
+    labels_dir: Annotated[
+        Path, typer.Option(help="Folder with one folder of labels per area")
+    ] = PAIR_LABELS_DIR,
+    out: Annotated[Path, typer.Option(help="Where to save the change masks")] = CHANGES_DIR,
+):
+    """Draw and save the change mask of every pair of every split.
+
+    Masks that already exist are skipped, so an interrupted run can be started again.
+    """
+    pairs = [pair for name in SPLITS for pair in pairs_for_split(name, MONTHS_CSV, SPLIT_CSV)]
+    logger.info(f"Drawing change masks for {len(pairs)} pairs...")
+    drawn = 0
+    for area in sorted({area for area, _, _ in pairs}):
+        mine = [pair for pair in pairs if pair[0] == area]
+        count = build_change_masks(mine, images_dir, labels_dir, out)
+        drawn += count
+        typer.echo(f"  {area}: {count} drawn, {len(mine) - count} already there")
+    typer.echo(f"\n{drawn} change masks drawn, {len(pairs) - drawn} were already there.")
+    logger.success(f"Change masks are in {out}")
 
 
 if __name__ == "__main__":
