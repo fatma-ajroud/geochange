@@ -157,3 +157,9 @@ def test_without_a_share_the_draws_keep_the_natural_proportion():
 def test_there_must_be_patches_to_draw_from():
     with pytest.raises(ValueError):
         sampling_weights([])
+
+
+def test_the_draws_come_in_random_order_not_sorted():
+    # an epoch of sorted draws would hand the model batches made of one and the same patch
+    draws = draw_patches([True, False] * 10, 100, positive_share=0.5, seed=495)
+    assert not np.array_equal(draws, np.sort(draws))

@@ -16,6 +16,7 @@ dependencies:
   - rasterio
   - pandas
   - scikit-learn
+  - pytorch-cpu
   - ruff
   - pytest
   - pip:
