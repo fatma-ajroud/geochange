@@ -5,6 +5,7 @@ from toy import build_data, open_dataset
 from geochange.enlarge import enlarge_mask
 from geochange.figures import (
     crop_corner,
+    curve_figure,
     enlargement_figure,
     example_figure,
     overlay,
@@ -12,6 +13,7 @@ from geochange.figures import (
     survey_figure,
     zoom,
 )
+from geochange.baselines import baseline
 from geochange.survey import pair_statistics
 
 PNG = b"\x89PNG"
@@ -86,6 +88,14 @@ def test_enlargement_figure_writes_a_png(paths, tmp_path):
 def test_survey_figure_writes_a_png(paths, tmp_path):
     out = tmp_path / "survey.png"
     survey_figure(pair_statistics(open_dataset(paths), thresholds=(1, 10, 50)), out)
+    assert out.read_bytes().startswith(PNG)
+
+
+def test_curve_figure_writes_a_png(paths, tmp_path):
+    out = tmp_path / "curves.png"
+    result = baseline({"train": open_dataset(paths), "val": open_dataset(paths)}, bins=20)
+    chosen = {mode: row["threshold"] for mode, row in result["chosen"].items()}
+    curve_figure(result["curves"], chosen, out)
     assert out.read_bytes().startswith(PNG)
 
 

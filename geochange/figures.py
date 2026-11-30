@@ -7,7 +7,8 @@ masks, see `python -m geochange.dataset changes`, and the table from `python -m 
 
 It writes four kinds of PNG into `reports/figures`: three example patches (one with a clearly
 visible change, one with only a few new pixels, one with none), a zoom that compares a patch
-before and after the 2x enlargement, and a summary of the counts per split.
+before and after the 2x enlargement, and a summary of the counts per split. `curve_figure`
+draws the F1 curves of the B1 baseline and is called by `python -m geochange.baselines`.
 
 Colours: new buildings are red and ignored pixels (cloud, shadow, padding) are washed blue.
 The split colours are the dataviz skill's categorical colours, in fixed order; two of them are
@@ -35,6 +36,8 @@ GRID = "#e6e6e6"
 CLEAR_PIXELS = 50  # a "clear" change: at least this many new pixels in the patch (our choice)
 SEED = 495  # same number as the split, so the same patches are drawn every time
 DPI = 150
+MODE_TITLES = {"abs": "Plain difference", "matched": "Difference after brightness matching"}
+FLOOR_COLOUR = "#6b6b6b"  # the dashed "flag everything" line: a reference, not a series
 
 
 def overlay(image, change, ignore):
@@ -219,6 +222,69 @@ def survey_figure(rows, path):
     _style(right)
 
     fig.suptitle("How rare are new buildings?", color=INK, fontsize=12)
+    return _save(fig, path)
+
+
+def curve_figure(curves, chosen, path):
+    """Save F1 against the threshold, one panel per way of measuring the change.
+
+    `curves` are the rows of `baselines.baseline` (split, mode, threshold, tp, fp, fn, f1, ...)
+    and `chosen` maps each mode to the threshold frozen on val, which is marked on the val
+    curve. The dashed line is the F1 of flagging every pixel as new, the floor that any method
+    has to beat. The x axis stops where no pixel of any split scores higher.
+    """
+    modes = list(dict.fromkeys(row["mode"] for row in curves))
+    splits = list(dict.fromkeys(row["split"] for row in curves))
+    fig = Figure(figsize=(6.2 * len(modes), 4.8), layout="constrained")
+    axes = np.atleast_1d(fig.subplots(1, len(modes), sharey=True))
+    top = 1.2 * max(row["f1"] for row in curves)  # the same height for every panel, with room
+    for ax, mode in zip(axes, modes):
+        mine = [row for row in curves if row["mode"] == mode]
+        step = mine[1]["threshold"] - mine[0]["threshold"]  # the width of one score bin
+        right = max(row["threshold"] for row in mine if row["tp"] + row["fp"] > 0) + step
+        for split in splits:
+            rows = [row for row in mine if row["split"] == split]
+            colour = SPLIT_COLOURS.get(split, UNKNOWN_COLOUR)
+            ax.plot(
+                [row["threshold"] for row in rows],
+                [row["f1"] for row in rows],
+                color=colour,
+                linewidth=2,
+                label=split,
+            )
+        val = [row for row in mine if row["split"] == "val"]
+        floor = val[0]["f1"]  # threshold 0 flags every pixel
+        ax.axhline(
+            floor, color=FLOOR_COLOUR, linewidth=1.2, linestyle="--", label="flag everything"
+        )
+        best = min(val, key=lambda row: abs(row["threshold"] - chosen[mode]))
+        ax.plot(
+            best["threshold"],
+            best["f1"],
+            marker="o",
+            markersize=9,
+            color=SPLIT_COLOURS["val"],
+            markeredgecolor="white",
+            markeredgewidth=1.5,
+            linestyle="none",
+        )
+        ax.annotate(
+            f"val best: threshold {best['threshold']:.3f}, F1 {best['f1']:.3f}",
+            xy=(best["threshold"], best["f1"]),
+            xytext=(12, 12),
+            textcoords="offset points",
+            color=INK,
+            fontsize=9,
+        )
+        ax.set_xlim(0, right)
+        ax.set_ylim(0, top)
+        ax.set_title(MODE_TITLES.get(mode, mode), color=INK, fontsize=11)
+        ax.set_xlabel("threshold on the change score", color=INK)
+        _style(ax)
+        ax.grid(axis="x", visible=False)
+    axes[0].set_ylabel("F1 on new-building pixels", color=INK)
+    axes[0].legend(title="split", frameon=False, labelcolor=INK, loc="center right")
+    fig.suptitle("B1, image differencing: F1 against the threshold", color=INK, fontsize=12)
     return _save(fig, path)
 
 
