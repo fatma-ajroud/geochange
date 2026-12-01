@@ -1,5 +1,7 @@
 """Training the Siamese U-Net and scoring it with the same yardstick as baseline B1."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -8,6 +10,7 @@ import typer
 from typer.testing import CliRunner
 
 from geochange.baselines import BINS, tally
+from geochange.loader import CHANGES_DIR, EXPECTED_MASK_FILES, IMAGES_DIR
 from geochange.modeling import train as train_module
 from geochange.modeling.siamese_unet import SiameseUNet
 from geochange.modeling.train import (
@@ -259,9 +262,18 @@ def test_every_epoch_leaves_a_checkpoint_and_a_row_of_history(tmp_path):
     assert not list(tmp_path.glob("*.tmp"))  # files are written whole or not at all
 
 
-def test_history_rows_hold_the_loss_the_scores_the_threshold_and_the_learning_rate(tmp_path):
+def test_history_rows_hold_the_loss_the_scores_the_threshold_and_the_learning_rate(
+    tmp_path,
+):
     row = run(tmp_path, epochs=2)[0]
-    for key in ("epoch", "train_loss", "val_f1", "val_precision", "val_recall", "val_iou"):
+    for key in (
+        "epoch",
+        "train_loss",
+        "val_f1",
+        "val_precision",
+        "val_recall",
+        "val_iou",
+    ):
         assert key in row
     assert 0 <= row["val_threshold"] <= 1
     assert row["train_loss"] > 0
@@ -269,7 +281,9 @@ def test_history_rows_hold_the_loss_the_scores_the_threshold_and_the_learning_ra
     assert (tmp_path / "history.csv").read_text().splitlines()[0].startswith("epoch")
 
 
-def test_the_learning_rate_ends_each_epoch_lower_and_the_last_one_reaches_zero(tmp_path):
+def test_the_learning_rate_ends_each_epoch_lower_and_the_last_one_reaches_zero(
+    tmp_path,
+):
     history = run(tmp_path, epochs=4, patches_per_epoch=10)  # batches of 8 and 2
     rates = [row["lr"] for row in history]
     assert rates == sorted(rates, reverse=True)
@@ -322,7 +336,9 @@ def test_two_runs_with_the_same_seed_are_identical_and_a_new_seed_is_not(tmp_pat
     assert [r["train_loss"] for r in first] != pytest.approx([r["train_loss"] for r in other])
 
 
-def test_an_interrupted_run_that_is_resumed_ends_exactly_where_a_straight_run_ends(tmp_path):
+def test_an_interrupted_run_that_is_resumed_ends_exactly_where_a_straight_run_ends(
+    tmp_path,
+):
     straight = run(tmp_path / "straight", epochs=4)
     run(tmp_path / "split", epochs=4, epochs_this_run=2)  # the session ends after 2 epochs
     resumed = run(tmp_path / "split", epochs=4, resume=True)
@@ -396,7 +412,13 @@ def test_a_positive_share_of_one_draws_only_patches_with_a_new_building(tmp_path
     train = ToySet(24, "train", seed=1)
     positives = {i for i, flag in enumerate(train.flags()) if flag}
     assert 0 < len(positives) < len(train)
-    run(tmp_path, train=train, epochs=2, positive_share=1.0, positive_flags=train.flags())
+    run(
+        tmp_path,
+        train=train,
+        epochs=2,
+        positive_share=1.0,
+        positive_flags=train.flags(),
+    )
     assert set(train.seen) <= positives
 
 
@@ -537,3 +559,64 @@ def test_the_history_row_copies_each_score_of_the_best_threshold_into_its_own_co
         "val_iou": 0.3,
         "val_threshold": 0.4,
     }
+
+
+class RecordedDataset:
+    """Stands in for `PatchDataset` and remembers how it was built."""
+
+    made = []
+
+    def __init__(self, split, **options):
+        self.split = split
+        RecordedDataset.made.append((split, options))
+
+    def __len__(self):
+        return 3
+
+    def flags(self):
+        return [True, False, True]
+
+
+def invoke(monkeypatch, tmp_path, *arguments):
+    RecordedDataset.made = []
+    monkeypatch.setattr(train_module, "PatchDataset", RecordedDataset)
+    monkeypatch.setattr(train_module, "fit", lambda *a, **k: [{"epoch": 1}])
+    app = typer.Typer()
+    app.command()(main)
+    return CliRunner().invoke(app, ["--out-dir", str(tmp_path), *arguments])
+
+
+def test_the_command_line_hands_the_data_locations_to_both_datasets(monkeypatch, tmp_path):
+    result = invoke(
+        monkeypatch,
+        tmp_path,
+        "--images-dir",
+        "/data/images",
+        "--changes-dir",
+        "/data/changes",
+        "--expected-masks",
+        "132",
+        "--factor",
+        "2",
+    )
+    assert result.exit_code == 0, result.output
+    assert [split for split, _ in RecordedDataset.made] == ["train", "val"]
+    for _, options in RecordedDataset.made:
+        assert options == {
+            "images_dir": Path("/data/images"),
+            "changes_dir": Path("/data/changes"),
+            "expected_masks": 132,
+            "factor": 2,
+        }
+
+
+def test_without_options_the_command_line_uses_the_loaders_own_locations(monkeypatch, tmp_path):
+    result = invoke(monkeypatch, tmp_path)
+    assert result.exit_code == 0, result.output
+    for _, options in RecordedDataset.made:
+        assert options == {
+            "images_dir": IMAGES_DIR,
+            "changes_dir": CHANGES_DIR,
+            "expected_masks": EXPECTED_MASK_FILES,
+            "factor": 1,
+        }

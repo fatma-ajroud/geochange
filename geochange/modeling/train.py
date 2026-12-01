@@ -38,8 +38,16 @@ import torch
 from torch.utils.data import DataLoader
 import typer
 
-from geochange.baselines import BINS, best_threshold, curve_rows, pool, tally, write_table
+from geochange.baselines import (
+    BINS,
+    best_threshold,
+    curve_rows,
+    pool,
+    tally,
+    write_table,
+)
 from geochange.config import MODELS_DIR
+from geochange.loader import CHANGES_DIR, EXPECTED_MASK_FILES, IMAGES_DIR, PatchDataset
 from geochange.modeling.losses import ChangeLoss
 from geochange.modeling.siamese_unet import SiameseUNet
 from geochange.sampling import POSITIVE_SHARE, draw_patches
@@ -59,7 +67,15 @@ def make_scheduler(optimizer, total_steps):
 
 @torch.no_grad()
 def score_model(
-    model, dataset, *, batch_size=8, workers=0, device="cpu", bins=BINS, split=None, progress=iter
+    model,
+    dataset,
+    *,
+    batch_size=8,
+    workers=0,
+    device="cpu",
+    bins=BINS,
+    split=None,
+    progress=iter,
 ):
     """Run the model on every patch of `dataset` once and score it like baseline B1.
 
@@ -234,13 +250,29 @@ def fit(
     for epoch in range(done + 1, stop + 1):
         indices = draw_patches(flags, patches_per_epoch, positive_share, seed=seed + epoch)
         loader = DataLoader(
-            train_set, batch_size=batch_size, sampler=indices.tolist(), num_workers=workers
+            train_set,
+            batch_size=batch_size,
+            sampler=indices.tolist(),
+            num_workers=workers,
         )
         train_loss = _train_epoch(
-            model, loader, loss_fn, optimizer, scheduler, scaler, device, use_amp, progress
+            model,
+            loader,
+            loss_fn,
+            optimizer,
+            scheduler,
+            scaler,
+            device,
+            use_amp,
+            progress,
         )
         result = score_model(
-            model, val_set, batch_size=batch_size, workers=workers, device=device, bins=bins
+            model,
+            val_set,
+            batch_size=batch_size,
+            workers=workers,
+            device=device,
+            bins=bins,
         )
         top = result["best"]
         row = {
@@ -265,7 +297,11 @@ def fit(
         }
         _save(out_dir / f"epoch_{epoch:03d}.pt", light)
         if best is None or row["val_f1"] > best["val_f1"]:  # a tie keeps the earlier epoch
-            best = {"epoch": epoch, "val_f1": row["val_f1"], "val_threshold": row["val_threshold"]}
+            best = {
+                "epoch": epoch,
+                "val_f1": row["val_f1"],
+                "val_threshold": row["val_threshold"],
+            }
             _save(out_dir / "best.pt", light)
         _save(
             last,
@@ -294,9 +330,20 @@ def main(
     lr: Annotated[float, typer.Option(help="Starting learning rate")] = 1e-3,
     weight_decay: Annotated[float, typer.Option(help="AdamW weight decay")] = 1e-2,
     positive_share: Annotated[
-        float, typer.Option(help="Share of drawn patches with a new building; -1 to leave it off")
+        float,
+        typer.Option(help="Share of drawn patches with a new building; -1 to leave it off"),
     ] = -1.0,
     factor: Annotated[int, typer.Option(help="Enlargement factor of the images")] = 1,
+    images_dir: Annotated[
+        Path, typer.Option(help="Folder with one sub-folder per area")
+    ] = IMAGES_DIR,
+    changes_dir: Annotated[
+        Path, typer.Option(help="Folder with the saved change masks")
+    ] = CHANGES_DIR,
+    expected_masks: Annotated[
+        int,
+        typer.Option(help="Number of cloud-mask files that must exist in images_dir"),
+    ] = EXPECTED_MASK_FILES,
     seed: Annotated[int, typer.Option(help="Seed of the run")] = 495,
     workers: Annotated[int, typer.Option(help="Data loading processes")] = 2,
     amp: Annotated[bool, typer.Option(help="Mixed precision (GPU only)")] = True,
@@ -306,8 +353,6 @@ def main(
     ] = 0,
 ):
     """Train baseline B3 on the train areas, validate on the val areas, save checkpoints."""
-    from geochange.loader import PatchDataset
-
     try:
         from tqdm import tqdm
 
@@ -317,8 +362,14 @@ def main(
     except ModuleNotFoundError:
         progress = iter
     share = None if positive_share < 0 else positive_share
-    train_set = PatchDataset("train", factor=factor)
-    val_set = PatchDataset("val", factor=factor)
+    data = {
+        "images_dir": images_dir,
+        "changes_dir": changes_dir,
+        "expected_masks": expected_masks,
+        "factor": factor,
+    }
+    train_set = PatchDataset("train", **data)
+    val_set = PatchDataset("val", **data)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     typer.echo(f"device: {device}; {len(train_set)} train patches, {len(val_set)} val patches")
     history = fit(
