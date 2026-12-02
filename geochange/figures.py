@@ -20,6 +20,7 @@ from typing import Annotated
 
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 import typer
 
@@ -36,7 +37,13 @@ GRID = "#e6e6e6"
 CLEAR_PIXELS = 50  # a "clear" change: at least this many new pixels in the patch (our choice)
 SEED = 495  # same number as the split, so the same patches are drawn every time
 DPI = 150
-MODE_TITLES = {"abs": "Plain difference", "matched": "Difference after brightness matching"}
+MODE_TITLES = {
+    "abs": "Plain difference",
+    "matched": "Difference after brightness matching",
+    "model": "Siamese U-Net",
+}
+B1_TITLE = "B1, image differencing: F1 against the threshold"
+REFERENCE_STYLES = ("--", ":", "-.")  # one per reference line, so lines tell apart without colour
 FLOOR_COLOUR = "#6b6b6b"  # the dashed "flag everything" line: a reference, not a series
 
 
@@ -225,13 +232,14 @@ def survey_figure(rows, path):
     return _save(fig, path)
 
 
-def curve_figure(curves, chosen, path):
+def curve_figure(curves, chosen, path, title=B1_TITLE):
     """Save F1 against the threshold, one panel per way of measuring the change.
 
     `curves` are the rows of `baselines.baseline` (split, mode, threshold, tp, fp, fn, f1, ...)
     and `chosen` maps each mode to the threshold frozen on val, which is marked on the val
     curve. The dashed line is the F1 of flagging every pixel as new, the floor that any method
-    has to beat. The x axis stops where no pixel of any split scores higher.
+    has to beat. The x axis stops where no pixel of any split scores higher. `title` heads the
+    whole figure; it says B1 unless the caller (the B3 report, say) gives another.
     """
     modes = list(dict.fromkeys(row["mode"] for row in curves))
     splits = list(dict.fromkeys(row["split"] for row in curves))
@@ -284,7 +292,90 @@ def curve_figure(curves, chosen, path):
         ax.grid(axis="x", visible=False)
     axes[0].set_ylabel("F1 on new-building pixels", color=INK)
     axes[0].legend(title="split", frameon=False, labelcolor=INK, loc="center right")
-    fig.suptitle("B1, image differencing: F1 against the threshold", color=INK, fontsize=12)
+    fig.suptitle(title, color=INK, fontsize=12)
+    return _save(fig, path)
+
+
+def training_figure(history, path, references=None, title="Training: loss and validation F1"):
+    """Save two panels, epoch by epoch: the training loss, and the F1 on the validation areas.
+
+    `history` is the rows of a training run's `history.csv` (at least `epoch`, `train_loss` and
+    `val_f1`). The best epoch, the one whose checkpoint is kept as `best.pt`, is marked on the F1
+    panel; when two epochs tie the first wins, as it does when the checkpoint is kept.
+    `references` maps a label to a validation F1 (the B1 baselines, say) and is drawn as dashed
+    lines: the scores the model has to beat. The best epoch is named in the F1 panel's title and
+    the legend sits below the panels, so neither can cover the lines.
+    """
+    if not history:
+        raise ValueError("history is empty: there is nothing to draw")
+    references = references or {}
+    epochs = [row["epoch"] for row in history]
+    scores = [row["val_f1"] for row in history]
+    fig = Figure(figsize=(11, 4.6), layout="constrained")
+    loss_ax, f1_ax = fig.subplots(1, 2)
+
+    loss_ax.plot(
+        epochs,
+        [row["train_loss"] for row in history],
+        color=SPLIT_COLOURS["train"],
+        linewidth=2,
+        marker="o",
+        markersize=4,
+    )
+    loss_ax.set_ylim(bottom=0)
+    loss_ax.set_title("Training loss (focal + Dice)", color=INK, fontsize=11)
+
+    f1_ax.plot(
+        epochs,
+        scores,
+        color=SPLIT_COLOURS["val"],
+        linewidth=2,
+        marker="o",
+        markersize=4,
+        label="Siamese U-Net, validation",
+    )
+    for style, (label, value) in zip(REFERENCE_STYLES, references.items()):
+        f1_ax.axhline(
+            value,
+            color=FLOOR_COLOUR,
+            linewidth=1.2,
+            linestyle=style,
+            label=f"{label}: {value:.3f}",
+        )
+    best = max(history, key=lambda row: row["val_f1"])  # the first of any tie
+    f1_ax.plot(
+        best["epoch"],
+        best["val_f1"],
+        marker="o",
+        markersize=9,
+        color=SPLIT_COLOURS["val"],
+        markeredgecolor="white",
+        markeredgewidth=1.5,
+        linestyle="none",
+    )
+    highest = max([*scores, *references.values()])
+    f1_ax.set_ylim(0, 1.2 * highest if highest > 0 else 1.0)
+    f1_ax.set_title(
+        f"F1 on the validation areas (best: epoch {best['epoch']}, F1 {best['val_f1']:.3f})",
+        color=INK,
+        fontsize=11,
+    )
+    if references:  # one series needs no legend; below the panels it cannot hide the lines
+        handles, labels = f1_ax.get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncols=len(labels),
+            frameon=False,
+            labelcolor=INK,
+        )
+
+    for ax in (loss_ax, f1_ax):
+        ax.set_xlabel("epoch", color=INK)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        _style(ax)
+    fig.suptitle(title, color=INK, fontsize=12)
     return _save(fig, path)
 
 

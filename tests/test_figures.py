@@ -1,7 +1,10 @@
+from matplotlib.colors import to_hex
 import numpy as np
 import pytest
 from toy import build_data, open_dataset
 
+from geochange import figures
+from geochange.baselines import baseline
 from geochange.enlarge import enlarge_mask
 from geochange.figures import (
     crop_corner,
@@ -13,7 +16,6 @@ from geochange.figures import (
     survey_figure,
     zoom,
 )
-from geochange.baselines import baseline
 from geochange.survey import pair_statistics
 
 PNG = b"\x89PNG"
@@ -97,6 +99,183 @@ def test_curve_figure_writes_a_png(paths, tmp_path):
     chosen = {mode: row["threshold"] for mode, row in result["chosen"].items()}
     curve_figure(result["curves"], chosen, out)
     assert out.read_bytes().startswith(PNG)
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """Catches the figure instead of saving it, so a test can look at what was drawn."""
+    caught = {}
+
+    def keep(fig, path):
+        caught["fig"] = fig
+        return path
+
+    monkeypatch.setattr(figures, "_save", keep)
+    return caught
+
+
+def curve_inputs(paths):
+    result = baseline({"train": open_dataset(paths), "val": open_dataset(paths)}, bins=20)
+    return result["curves"], {mode: row["threshold"] for mode, row in result["chosen"].items()}
+
+
+def test_curve_figure_is_titled_b1_unless_told_otherwise(paths, tmp_path, drawn):
+    curves, chosen = curve_inputs(paths)
+    curve_figure(curves, chosen, tmp_path / "curves.png")
+    assert drawn["fig"].get_suptitle() == "B1, image differencing: F1 against the threshold"
+
+
+def test_curve_figure_takes_its_title_from_the_caller(paths, tmp_path, drawn):
+    curves, chosen = curve_inputs(paths)
+    curve_figure(curves, chosen, tmp_path / "curves.png", title="B3: F1 against the threshold")
+    assert drawn["fig"].get_suptitle() == "B3: F1 against the threshold"
+
+
+def test_curve_figure_names_the_panel_of_a_trained_model(paths, tmp_path, drawn):
+    curves, chosen = curve_inputs(paths)
+    rows = [{**row, "mode": "model"} for row in curves if row["mode"] == "abs"]
+    curve_figure(rows, {"model": chosen["abs"]}, tmp_path / "curves.png")
+    assert [ax.get_title() for ax in drawn["fig"].axes] == ["Siamese U-Net"]
+
+
+# --- training_figure: the loss and the validation F1, epoch by epoch --------------------------
+
+HISTORY = [
+    {"epoch": 1, "train_loss": 1.2, "val_f1": 0.02},
+    {"epoch": 2, "train_loss": 0.9, "val_f1": 0.05},
+    {"epoch": 3, "train_loss": 0.7, "val_f1": 0.04},
+]
+
+
+def horizontal_values(ax):
+    """The heights of the full-width lines in a panel (what `axhline` draws)."""
+    return sorted(
+        float(line.get_ydata()[0])
+        for line in ax.lines
+        if len(line.get_ydata()) == 2
+        and line.get_ydata()[0] == line.get_ydata()[1]
+        and list(line.get_xdata()) == [0, 1]
+    )
+
+
+def test_training_figure_writes_a_png(tmp_path):
+    out = tmp_path / "training.png"
+    figures.training_figure(HISTORY, out, references={"B1 plain": 0.0555})
+    assert out.read_bytes().startswith(PNG)
+
+
+def test_training_figure_plots_the_loss_in_the_first_panel(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    loss_panel = drawn["fig"].axes[0]
+    assert list(loss_panel.lines[0].get_xdata()) == [1, 2, 3]
+    assert list(loss_panel.lines[0].get_ydata()) == [1.2, 0.9, 0.7]
+
+
+def test_training_figure_plots_the_validation_f1_in_the_second_panel(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    f1_panel = drawn["fig"].axes[1]
+    assert list(f1_panel.lines[0].get_xdata()) == [1, 2, 3]
+    assert list(f1_panel.lines[0].get_ydata()) == [0.02, 0.05, 0.04]
+
+
+def test_training_figure_marks_the_best_epoch(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    marked = [line for line in drawn["fig"].axes[1].lines if len(line.get_xdata()) == 1]
+    assert [(list(m.get_xdata()), list(m.get_ydata())) for m in marked] == [([2], [0.05])]
+
+
+def test_training_figure_marks_the_first_epoch_when_two_epochs_tie(tmp_path, drawn):
+    tied = [{**row, "val_f1": 0.05} for row in HISTORY]
+    figures.training_figure(tied, tmp_path / "t.png")
+    marked = [line for line in drawn["fig"].axes[1].lines if len(line.get_xdata()) == 1]
+    assert [list(m.get_xdata()) for m in marked] == [[1]]
+
+
+def test_training_figure_draws_each_reference_as_a_labelled_line(tmp_path, drawn):
+    references = {"B1 plain": 0.0555, "B1 matched": 0.0727}
+    figures.training_figure(HISTORY, tmp_path / "t.png", references=references)
+    f1_panel = drawn["fig"].axes[1]
+    assert horizontal_values(f1_panel) == [0.0555, 0.0727]
+    labels = f1_panel.get_legend_handles_labels()[1]
+    assert any("B1 plain" in label for label in labels)
+    assert any("B1 matched" in label for label in labels)
+
+
+def test_training_figure_names_the_best_epoch_in_the_panel_title(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    title = drawn["fig"].axes[1].get_title()
+    assert "epoch 2" in title
+    assert "0.050" in title
+
+
+def test_training_figure_keeps_its_legend_out_of_the_plot_so_it_hides_no_data(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png", references={"B1 plain": 0.0555})
+    fig = drawn["fig"]
+    assert fig.axes[1].get_legend() is None
+    assert len(fig.legends) == 1
+    texts = [text.get_text() for text in fig.legends[0].get_texts()]
+    assert "Siamese U-Net, validation" in texts
+    assert any("B1 plain" in text for text in texts)
+
+
+def test_training_figure_needs_no_legend_without_references(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")  # one series: the title names it
+    assert drawn["fig"].legends == []
+    assert drawn["fig"].axes[1].get_legend() is None
+
+
+def test_training_figure_draws_no_reference_line_when_there_are_none(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    assert horizontal_values(drawn["fig"].axes[1]) == []
+
+
+def test_training_figure_leaves_room_for_a_reference_above_every_score(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png", references={"high bar": 0.5})
+    low, high = drawn["fig"].axes[1].get_ylim()
+    assert low == 0
+    assert high > 0.5
+
+
+def test_training_figure_copes_with_a_single_epoch(tmp_path):
+    out = tmp_path / "t.png"
+    figures.training_figure(HISTORY[:1], out)
+    assert out.read_bytes().startswith(PNG)
+
+
+def test_training_figure_copes_with_a_validation_f1_of_zero(tmp_path):
+    out = tmp_path / "t.png"
+    figures.training_figure([{"epoch": 1, "train_loss": 1.0, "val_f1": 0.0}], out)
+    assert out.read_bytes().startswith(PNG)
+
+
+def test_training_figure_keeps_a_visible_axis_when_every_f1_is_zero(tmp_path, drawn):
+    flat = [
+        {"epoch": 1, "train_loss": 1.0, "val_f1": 0.0},
+        {"epoch": 2, **HISTORY[1], "val_f1": 0.0},
+    ]
+    figures.training_figure(flat, tmp_path / "t.png")
+    low, high = drawn["fig"].axes[1].get_ylim()
+    assert low == 0
+    assert high > 0
+
+
+def test_training_figure_colours_the_lines_like_the_other_figures_colour_their_splits(
+    tmp_path, drawn
+):
+    figures.training_figure(HISTORY, tmp_path / "t.png")
+    loss_panel, f1_panel = drawn["fig"].axes
+    assert to_hex(loss_panel.lines[0].get_color()) == figures.SPLIT_COLOURS["train"]
+    assert to_hex(f1_panel.lines[0].get_color()) == figures.SPLIT_COLOURS["val"]
+
+
+def test_training_figure_takes_its_title_from_the_caller(tmp_path, drawn):
+    figures.training_figure(HISTORY, tmp_path / "t.png", title="B3, Siamese U-Net: training")
+    assert drawn["fig"].get_suptitle() == "B3, Siamese U-Net: training"
+
+
+def test_training_figure_refuses_an_empty_history(tmp_path):
+    with pytest.raises(ValueError, match="history"):
+        figures.training_figure([], tmp_path / "t.png")
 
 
 # --- pick_examples: which patches to look at ---------------------------------------------------
