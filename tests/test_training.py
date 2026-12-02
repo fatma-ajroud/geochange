@@ -655,3 +655,82 @@ def test_resuming_with_images_enlarged_differently_is_refused(tmp_path):
 def test_training_and_validation_images_must_be_enlarged_the_same_way(tmp_path):
     with pytest.raises(ValueError, match="factor"):
         run(tmp_path, val=EnlargedSet(8, "val", seed=2), epochs=1)
+
+
+# ---- the hybrid: the same network with a Transformer at the deepest stage ----------------
+
+HYBRID = {**MODEL, "transformer_layers": 1, "transformer_heads": 2}
+
+
+def test_a_hybrid_learns_to_find_new_squares_on_the_toy_task_too(tmp_path):
+    history = run(tmp_path, model_config=HYBRID, epochs=30, patches_per_epoch=24, lr=1e-2)
+    assert history[-1]["train_loss"] < 0.5 * history[0]["train_loss"]
+    assert history[-1]["val_f1"] > 0.6
+
+
+def test_a_checkpoint_rebuilds_the_hybrid_it_came_from(tmp_path):
+    run(tmp_path, epochs=2, model_config=HYBRID)
+    model, info = load_checkpoint(tmp_path / "epoch_002.pt")
+    assert model.config == {
+        "base": 4,
+        "blocks": 1,
+        "fusion": "both",
+        "prior": 0.01,
+        "transformer_layers": 1,
+        "transformer_heads": 2,
+    }
+    assert info["settings"]["model_config"] == model.config
+    again, _ = load_checkpoint(tmp_path / "epoch_002.pt")
+    a, b = torch.rand(2, 2, 3, SIDE, SIDE, generator=torch.Generator().manual_seed(0)).unbind(0)
+    torch.testing.assert_close(model(a, b), again(a, b))
+
+
+def test_an_interrupted_hybrid_run_that_is_resumed_ends_where_a_straight_run_ends(tmp_path):
+    straight = run(tmp_path / "straight", epochs=4, model_config=HYBRID)
+    run(tmp_path / "split", epochs=4, epochs_this_run=2, model_config=HYBRID)
+    resumed = run(tmp_path / "split", epochs=4, resume=True, model_config=HYBRID)
+    for a, b in zip(straight, resumed):
+        assert a["train_loss"] == pytest.approx(b["train_loss"], rel=1e-5)
+    end_a, _ = load_checkpoint(tmp_path / "straight" / "last.pt")
+    end_b, _ = load_checkpoint(tmp_path / "split" / "last.pt")
+    for p, q in zip(end_a.state_dict().values(), end_b.state_dict().values()):
+        torch.testing.assert_close(p, q, rtol=1e-5, atol=1e-6)
+
+
+def test_resuming_a_run_with_the_transformer_switched_on_or_off_is_refused(tmp_path):
+    run(tmp_path, epochs=4, epochs_this_run=1)  # started without the Transformer
+    with pytest.raises(ValueError, match="model_config"):
+        run(tmp_path, epochs=4, resume=True, model_config=HYBRID)
+
+
+def invoke_and_record_the_model(monkeypatch, tmp_path, *arguments):
+    """Run the command line with a fake `fit` and return (result, the model settings it got)."""
+    calls = []
+    monkeypatch.setattr(train_module, "PatchDataset", RecordedDataset)
+    monkeypatch.setattr(train_module, "fit", lambda *a, **k: calls.append(k) or [{"epoch": 1}])
+    app = typer.Typer()
+    app.command()(main)
+    result = CliRunner().invoke(app, ["--out-dir", str(tmp_path), *arguments])
+    return result, [call["model_config"] for call in calls]
+
+
+def test_the_command_line_hands_the_transformer_settings_to_the_model(monkeypatch, tmp_path):
+    result, configs = invoke_and_record_the_model(
+        monkeypatch, tmp_path, "--transformer-layers", "2", "--transformer-heads", "8"
+    )
+    assert result.exit_code == 0, result.output
+    assert configs == [
+        {
+            "base": 16,
+            "blocks": 1,
+            "fusion": "both",
+            "transformer_layers": 2,
+            "transformer_heads": 8,
+        }
+    ]
+
+
+def test_the_command_line_leaves_the_transformer_off_unless_asked(monkeypatch, tmp_path):
+    result, configs = invoke_and_record_the_model(monkeypatch, tmp_path)
+    assert result.exit_code == 0, result.output
+    assert configs[0]["transformer_layers"] == 0  # no option: baseline B3, as before

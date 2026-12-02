@@ -331,6 +331,12 @@ def main(
     fusion: Annotated[str, typer.Option(help="concat, diff or both")] = "both",
     base: Annotated[int, typer.Option(help="Channels of the first encoder stage")] = 16,
     blocks: Annotated[int, typer.Option(help="Residual blocks per encoder stage")] = 1,
+    transformer_layers: Annotated[
+        int, typer.Option(help="Transformer layers at the deepest stage; 0 is baseline B3")
+    ] = 0,
+    transformer_heads: Annotated[
+        int, typer.Option(help="Attention heads per Transformer layer (must divide 8 x base)")
+    ] = 4,
     epochs: Annotated[int, typer.Option(help="Number of epochs")] = 20,
     patches_per_epoch: Annotated[int, typer.Option(help="Random patches drawn per epoch")] = 2000,
     batch_size: Annotated[int, typer.Option(help="Patches per batch")] = 8,
@@ -359,7 +365,8 @@ def main(
         int, typer.Option(help="Stop after this many epochs (0 = run to the end)")
     ] = 0,
 ):
-    """Train baseline B3 on the train areas, validate on the val areas, save checkpoints."""
+    """Train baseline B3 (or the hybrid, with --transformer-layers) on the train areas, validate
+    on the val areas, save checkpoints."""
     try:
         from tqdm import tqdm
 
@@ -383,7 +390,13 @@ def main(
         train_set,
         val_set,
         out_dir,
-        model_config={"base": base, "blocks": blocks, "fusion": fusion},
+        model_config={
+            "base": base,
+            "blocks": blocks,
+            "fusion": fusion,
+            "transformer_layers": transformer_layers,
+            "transformer_heads": transformer_heads,
+        },
         epochs=epochs,
         batch_size=batch_size,
         patches_per_epoch=patches_per_epoch,
