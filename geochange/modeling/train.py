@@ -193,6 +193,12 @@ def fit(
     for dataset in (train_set, val_set):
         if getattr(dataset, "split", None) == FORBIDDEN_SPLIT:
             raise ValueError("the test areas must not be used to train or to validate")
+    factor = getattr(train_set, "factor", 1)  # how much the images were enlarged
+    if getattr(val_set, "factor", 1) != factor:
+        raise ValueError(
+            f"train and val must be enlarged the same way, got factor {factor} "
+            f"and {getattr(val_set, 'factor', 1)}"
+        )
     if positive_share is not None and positive_flags is None:
         raise ValueError("a positive_share needs positive_flags, one per training patch")
     flags = (
@@ -225,6 +231,7 @@ def fit(
         "positive_share": positive_share,
         "seed": seed,
         "bins": bins,
+        "factor": factor,
     }
     steps_per_epoch = math.ceil(patches_per_epoch / batch_size)
     optimizer = make_optimizer(model, lr, weight_decay)

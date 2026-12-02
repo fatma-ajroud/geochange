@@ -620,3 +620,38 @@ def test_without_options_the_command_line_uses_the_loaders_own_locations(monkeyp
             "expected_masks": EXPECTED_MASK_FILES,
             "factor": 1,
         }
+
+
+class EnlargedSet(ToySet):
+    """A toy set that says it was enlarged, as a `PatchDataset` made with `factor=2` does."""
+
+    factor = 2
+
+
+def test_the_checkpoint_remembers_how_much_the_images_were_enlarged(tmp_path):
+    run(
+        tmp_path,
+        train=EnlargedSet(8, "train", seed=1),
+        val=EnlargedSet(8, "val", seed=2),
+        epochs=1,
+    )
+    assert load_checkpoint(tmp_path / "last.pt")[1]["settings"]["factor"] == 2
+    run(tmp_path / "plain", epochs=1)
+    assert load_checkpoint(tmp_path / "plain" / "last.pt")[1]["settings"]["factor"] == 1
+
+
+def test_resuming_with_images_enlarged_differently_is_refused(tmp_path):
+    run(
+        tmp_path,
+        train=EnlargedSet(24, "train", seed=1),
+        val=EnlargedSet(12, "val", seed=2),
+        epochs=4,
+        epochs_this_run=1,
+    )
+    with pytest.raises(ValueError, match="factor"):
+        run(tmp_path, epochs=4, resume=True)
+
+
+def test_training_and_validation_images_must_be_enlarged_the_same_way(tmp_path):
+    with pytest.raises(ValueError, match="factor"):
+        run(tmp_path, val=EnlargedSet(8, "val", seed=2), epochs=1)
