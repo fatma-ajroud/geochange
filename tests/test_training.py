@@ -734,3 +734,184 @@ def test_the_command_line_leaves_the_transformer_off_unless_asked(monkeypatch, t
     result, configs = invoke_and_record_the_model(monkeypatch, tmp_path)
     assert result.exit_code == 0, result.output
     assert configs[0]["transformer_layers"] == 0  # no option: baseline B3, as before
+
+
+# ---- augmentation: random flips and quarter turns of the training patches ----------------
+
+REAL_CHANGE_LOSS = train_module.ChangeLoss  # taken before any test swaps it for a recording one
+REAL_AUGMENT_BATCH = train_module.augment_batch  # the same, for the augmentation
+
+
+class MarkedSet(ToySet):
+    """A toy set whose ignore mask is read off image a (band 0 above 0.45).
+
+    Together with the change mask, which is read off the brightening from image a to image b,
+    it lets a test check that every mask still sits on the pixels it belongs to after the
+    patches were moved.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for item in self.items:
+            item["ignore"] = item["image_a"][0] > 0.45
+
+
+def record_training_batches(monkeypatch):
+    """Record every training batch as the model and the loss get it. Returns (batches, handle)."""
+    inputs, batches = [], []
+
+    def remember(module, args):
+        if isinstance(module, SiameseUNet) and module.training:
+            inputs.append(args)
+
+    handle = torch.nn.modules.module.register_module_forward_pre_hook(remember)
+
+    class RecordingLoss(REAL_CHANGE_LOSS):
+        def forward(self, *args):
+            image_a, image_b = inputs[-1]
+            change, ignore = args[1], args[2]
+            batches.append((image_a.clone(), image_b.clone(), change.clone(), ignore.clone()))
+            return super().forward(*args)
+
+    monkeypatch.setattr(train_module, "ChangeLoss", RecordingLoss)
+    return batches, handle
+
+
+def mask_key(mask):
+    return tuple(int(value) for value in mask.flatten().tolist())
+
+
+@pytest.mark.parametrize("augment", [False, True])
+def test_the_masks_of_a_training_batch_still_sit_on_the_pixels_they_belong_to(
+    tmp_path, monkeypatch, augment
+):
+    batches, handle = record_training_batches(monkeypatch)
+    try:
+        run(tmp_path, train=MarkedSet(24, "train", seed=1), augment=augment, epochs=3)
+    finally:
+        handle.remove()
+    assert len(batches) == 3 * 2  # 3 epochs of 2 batches
+    for image_a, image_b, change, ignore in batches:
+        assert torch.equal(change.bool(), (image_b - image_a)[:, 0] > 0.2)  # dates moved together
+        assert torch.equal(ignore, image_a[:, 0] > 0.45)
+
+
+def test_without_augmentation_the_model_sees_the_patches_as_they_are_and_with_it_moved_ones(
+    tmp_path, monkeypatch
+):
+    train = MarkedSet(24, "train", seed=1)
+    originals = {mask_key(item["change"]) for item in train.items}
+    seen = {}
+    for augment in (False, True):
+        batches, handle = record_training_batches(monkeypatch)
+        try:
+            run(tmp_path / str(augment), train=train, augment=augment, epochs=3)
+        finally:
+            handle.remove()
+        seen[augment] = {mask_key(mask) for _, _, change, _ in batches for mask in change}
+    assert seen[False] <= originals
+    assert not seen[True] <= originals
+
+
+def test_augmentation_is_applied_to_every_training_batch_and_never_to_validation(
+    tmp_path, monkeypatch
+):
+    calls = []
+    real = train_module.augment_batch
+    monkeypatch.setattr(
+        train_module, "augment_batch", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    run(tmp_path / "on", augment=True, epochs=3)  # 16 patches per epoch in batches of 8
+    assert len(calls) == 3 * 2
+    calls.clear()
+    run(tmp_path / "off", epochs=3)
+    assert calls == []
+
+
+def test_the_moves_of_an_epoch_depend_on_the_seed_and_the_epoch_only(tmp_path, monkeypatch):
+    def seeds_of(seed, name):
+        seeds = []
+        monkeypatch.setattr(
+            train_module,
+            "augment_batch",
+            lambda tensors, generator: (
+                seeds.append(generator.initial_seed()) or REAL_AUGMENT_BATCH(tensors, generator)
+            ),
+        )
+        run(tmp_path / name, augment=True, epochs=3, seed=seed)
+        return seeds
+
+    first, again, other = seeds_of(7, "a"), seeds_of(7, "b"), seeds_of(8, "c")
+    assert first == again  # a repeated run makes the same moves
+    assert len(set(first)) == 3  # a new set of moves every epoch
+    assert first[0] == first[1]  # the 2 batches of an epoch share one generator, which moves on
+    assert set(first).isdisjoint(other)  # another seed, other moves
+
+
+def test_a_model_still_learns_the_toy_task_with_augmentation(tmp_path):
+    history = run(tmp_path, epochs=30, patches_per_epoch=24, lr=1e-2, augment=True)
+    assert history[-1]["train_loss"] < 0.5 * history[0]["train_loss"]
+    assert history[-1]["val_f1"] > 0.6
+
+
+def test_two_augmented_runs_with_the_same_seed_are_identical_and_a_new_seed_is_not(tmp_path):
+    first = run(tmp_path / "a", epochs=2, augment=True)
+    second = run(tmp_path / "b", epochs=2, augment=True)
+    other = run(tmp_path / "c", epochs=2, augment=True, seed=8)
+    assert [r["train_loss"] for r in first] == pytest.approx([r["train_loss"] for r in second])
+    assert [r["train_loss"] for r in first] != pytest.approx([r["train_loss"] for r in other])
+
+
+def test_augmenting_changes_what_is_learned_compared_with_not_augmenting(tmp_path):
+    plain = run(tmp_path / "plain", epochs=2)
+    moved = run(tmp_path / "moved", epochs=2, augment=True)
+    assert [r["train_loss"] for r in plain] != pytest.approx([r["train_loss"] for r in moved])
+
+
+def test_an_interrupted_augmented_run_that_is_resumed_ends_where_a_straight_run_ends(tmp_path):
+    straight = run(tmp_path / "straight", epochs=4, augment=True)
+    run(tmp_path / "split", epochs=4, epochs_this_run=2, augment=True)
+    resumed = run(tmp_path / "split", epochs=4, resume=True, augment=True)
+    assert len(resumed) == 4
+    for a, b in zip(straight, resumed):
+        assert a["train_loss"] == pytest.approx(b["train_loss"], rel=1e-5)
+        assert a["val_f1"] == pytest.approx(b["val_f1"], abs=1e-9)
+
+
+def test_resuming_with_augmentation_switched_on_or_off_is_refused(tmp_path):
+    run(tmp_path / "plain", epochs=4, epochs_this_run=1)
+    with pytest.raises(ValueError, match="augment"):
+        run(tmp_path / "plain", epochs=4, resume=True, augment=True)
+    run(tmp_path / "moved", epochs=4, epochs_this_run=1, augment=True)
+    with pytest.raises(ValueError, match="augment"):
+        run(tmp_path / "moved", epochs=4, resume=True)
+
+
+def test_the_checkpoint_says_augmentation_was_on_only_when_it_was(tmp_path):
+    run(tmp_path / "on", epochs=1, augment=True)
+    run(tmp_path / "off", epochs=1)
+    assert load_checkpoint(tmp_path / "on" / "last.pt")[1]["settings"]["augment"] is True
+    # no entry when off, so a run saved before augmentation existed can still be resumed
+    assert "augment" not in load_checkpoint(tmp_path / "off" / "last.pt")[1]["settings"]
+
+
+def invoke_and_record_the_training_options(monkeypatch, tmp_path, *arguments):
+    """Run the command line with a fake `fit` and return (result, the options it was given)."""
+    calls = []
+    monkeypatch.setattr(train_module, "PatchDataset", RecordedDataset)
+    monkeypatch.setattr(train_module, "fit", lambda *a, **k: calls.append(k) or [{"epoch": 1}])
+    app = typer.Typer()
+    app.command()(main)
+    result = CliRunner().invoke(app, ["--out-dir", str(tmp_path), *arguments])
+    return result, calls
+
+
+def test_the_command_line_switches_augmentation_on_when_asked_and_leaves_it_off_otherwise(
+    monkeypatch, tmp_path
+):
+    result, calls = invoke_and_record_the_training_options(monkeypatch, tmp_path, "--augment")
+    assert result.exit_code == 0, result.output
+    assert calls[0]["augment"] is True
+    result, calls = invoke_and_record_the_training_options(monkeypatch, tmp_path)
+    assert result.exit_code == 0, result.output
+    assert calls[0]["augment"] is False

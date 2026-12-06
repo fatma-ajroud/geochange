@@ -48,6 +48,7 @@ from geochange.baselines import (
 )
 from geochange.config import MODELS_DIR
 from geochange.loader import CHANGES_DIR, EXPECTED_MASK_FILES, IMAGES_DIR, PatchDataset
+from geochange.modeling.augment import augment_batch
 from geochange.modeling.losses import ChangeLoss
 from geochange.modeling.siamese_unet import SiameseUNet
 from geochange.sampling import POSITIVE_SHARE, draw_patches
@@ -106,13 +107,23 @@ def score_model(
     return {"by_area": by_area, "curve": curve, "best": best_threshold(curve)}
 
 
-def _train_epoch(model, loader, loss_fn, optimizer, scheduler, scaler, device, amp, progress):
-    """One pass over `loader`; returns the mean loss per patch."""
+def _train_epoch(
+    model, loader, loss_fn, optimizer, scheduler, scaler, device, amp, progress, generator=None
+):
+    """One pass over `loader`; returns the mean loss per patch.
+
+    With a `generator`, every training patch is first moved by a random flip or quarter turn
+    (see `augment_batch`); without one the patches go in as they are.
+    """
     model.train()
     total, count = 0.0, 0
     for batch in progress(loader):
         image_a, image_b = batch["image_a"].to(device), batch["image_b"].to(device)
         change, ignore = batch["change"].to(device), batch["ignore"].to(device)
+        if generator is not None:
+            image_a, image_b, change, ignore = augment_batch(
+                (image_a, image_b, change, ignore), generator
+            )
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
             logits = model(image_a, image_b)
@@ -169,6 +180,7 @@ def fit(
     epochs_this_run=None,
     progress=iter,
     bins=BINS,
+    augment=False,
 ):
     """Train a `SiameseUNet`, validate after every epoch, and save checkpoints in `out_dir`.
 
@@ -179,7 +191,9 @@ def fit(
     with. `epochs_this_run` stops after that many epochs, for sessions with a time limit, and a
     later resumed call carries on towards `epochs`. Returns the history: one dictionary per
     epoch with the training loss, the validation scores at the best threshold, and the learning
-    rate at the end of the epoch.
+    rate at the end of the epoch. With `augment=True` every training patch is moved by a random
+    flip or quarter turn (never the validation patches); the choices depend only on the seed and
+    the epoch, so a run can still be repeated or resumed exactly.
     """
     for name, value in (
         ("epochs", epochs),
@@ -233,6 +247,8 @@ def fit(
         "bins": bins,
         "factor": factor,
     }
+    if augment:  # left out when off, so a run saved before augmentation existed can resume
+        settings["augment"] = True
     steps_per_epoch = math.ceil(patches_per_epoch / batch_size)
     optimizer = make_optimizer(model, lr, weight_decay)
     scheduler = make_scheduler(optimizer, epochs * steps_per_epoch)
@@ -262,6 +278,8 @@ def fit(
             sampler=indices.tolist(),
             num_workers=workers,
         )
+        # The moves of this epoch depend on the seed and the epoch only (our choice of formula).
+        generator = torch.Generator().manual_seed(seed * 1000 + epoch) if augment else None
         train_loss = _train_epoch(
             model,
             loader,
@@ -272,6 +290,7 @@ def fit(
             device,
             use_amp,
             progress,
+            generator,
         )
         result = score_model(
             model,
@@ -347,6 +366,9 @@ def main(
         typer.Option(help="Share of drawn patches with a new building; -1 to leave it off"),
     ] = -1.0,
     factor: Annotated[int, typer.Option(help="Enlargement factor of the images")] = 1,
+    augment: Annotated[
+        bool, typer.Option(help="Random flips and quarter turns of the training patches")
+    ] = False,
     images_dir: Annotated[
         Path, typer.Option(help="Folder with one sub-folder per area")
     ] = IMAGES_DIR,
@@ -411,6 +433,7 @@ def main(
         resume=resume,
         epochs_this_run=epochs_this_run or None,
         progress=progress,
+        augment=augment,
     )
     typer.echo(json.dumps(history[-1], indent=2))
 
