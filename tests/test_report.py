@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -320,8 +321,11 @@ class RecordedDataset:
         RecordedDataset.made.append((split, options))
 
 
-def invoke(monkeypatch, tmp_path, folder, *arguments, outcome=None):
-    """Run the command with the real checkpoint folder but a fake dataset and a fake report."""
+def invoke(monkeypatch, tmp_path, folder, *arguments, outcome=None, paths=True):
+    """Run the command with the real checkpoint folder but a fake dataset and a fake report.
+
+    With `paths=False` the folder options are left out, so the command works out its own.
+    """
     RecordedDataset.made = []
     calls = []
 
@@ -349,12 +353,18 @@ def invoke(monkeypatch, tmp_path, folder, *arguments, outcome=None):
     result = CliRunner().invoke(
         app,
         [
-            "--checkpoint-dir",
-            str(folder),
-            "--out-dir",
-            str(tmp_path / "tables"),
-            "--figures-dir",
-            str(tmp_path / "figures"),
+            *(
+                [
+                    "--checkpoint-dir",
+                    str(folder),
+                    "--out-dir",
+                    str(tmp_path / "tables"),
+                    "--figures-dir",
+                    str(tmp_path / "figures"),
+                ]
+                if paths
+                else []
+            ),
             "--references-file",
             str(tmp_path / "no_b1.json"),
             *arguments,
@@ -486,3 +496,64 @@ def test_the_command_says_so_when_the_checkpoint_is_missing(monkeypatch, tmp_pat
     assert result.exit_code == 1
     assert "best.pt" in result.output
     assert calls == []
+
+
+# --- reports for runs that are not B3 ----------------------------------------------------------
+
+
+def test_a_run_can_be_reported_under_its_own_name(trained, tmp_path):
+    build(trained, tmp_path, name="h1_e60", title="Hybrid")
+    for name in ("h1_e60_curves.csv", "h1_e60_areas.csv", "h1_e60_threshold.json"):
+        assert (tmp_path / "tables" / name).is_file()
+    for name in ("h1_e60_curves.png", "h1_e60_training.png"):
+        assert (tmp_path / "figures" / name).read_bytes().startswith(PNG)
+    assert not list((tmp_path / "tables").glob("b3_*"))
+    assert not list((tmp_path / "figures").glob("b3_*"))
+
+
+def test_the_figures_carry_the_title_given_for_the_run(trained, tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        report_module, "curve_figure", lambda *args, **kwargs: seen.update(curve=kwargs)
+    )
+    monkeypatch.setattr(
+        report_module, "training_figure", lambda *args, **kwargs: seen.update(training=kwargs)
+    )
+    build(trained, tmp_path, name="h1_e60", title="Hybrid CNN-Transformer")
+    assert seen["curve"]["title"] == "Hybrid CNN-Transformer: F1 against the threshold"
+    assert seen["training"]["title"] == "Hybrid CNN-Transformer: training"
+    assert "B3" not in seen["curve"]["title"] + seen["training"]["title"]
+
+
+def test_the_command_hands_the_name_and_title_to_the_report(monkeypatch, tmp_path, trained):
+    result, calls = invoke(
+        monkeypatch, tmp_path, trained["folder"], "--name", "h1_e60", "--title", "Hybrid"
+    )
+    assert result.exit_code == 0, result.output
+    assert calls[0]["name"] == "h1_e60" and calls[0]["title"] == "Hybrid"
+
+
+def test_the_command_still_means_b3_when_no_name_is_given(monkeypatch, tmp_path, trained):
+    result, calls = invoke(monkeypatch, tmp_path, trained["folder"])
+    assert result.exit_code == 0, result.output
+    assert calls[0]["name"] == "b3" and calls[0]["title"] == "B3, Siamese U-Net"
+
+
+def test_without_folders_the_command_reads_models_name_and_writes_reports_name(
+    monkeypatch, tmp_path, trained
+):
+    models, reports = tmp_path / "models", tmp_path / "reports"
+    shutil.copytree(trained["folder"], models / "h1_e60")
+    monkeypatch.setattr(report_module, "MODELS_DIR", models)
+    monkeypatch.setattr(report_module, "REPORTS_DIR", reports)
+    result, calls = invoke(monkeypatch, tmp_path, None, "--name", "h1_e60", paths=False)
+    assert result.exit_code == 0, result.output
+    assert calls[0]["checkpoint"] == models / "h1_e60" / "best.pt"
+    assert calls[0]["out_dir"] == reports / "h1_e60"
+
+
+def test_the_missing_checkpoint_message_names_the_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(report_module, "MODELS_DIR", tmp_path / "models")
+    result, _ = invoke(monkeypatch, tmp_path, None, "--name", "h1_e60", paths=False)
+    assert result.exit_code == 1
+    assert "models/h1_e60" in result.output.replace("\\", "/")

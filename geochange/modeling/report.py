@@ -1,7 +1,8 @@
-"""The B3 report: tables, a frozen threshold and figures made from a finished (or part-finished) run.
+"""The report of a run: tables, a frozen threshold and figures from a finished (or part-finished) run.
 
 Training (`geochange.modeling.train`) writes checkpoints and a `history.csv`. This module turns
-them into what goes in the report, with the same layout as B1's (`geochange.baselines`):
+them into what goes in the report, with the same layout as B1's (`geochange.baselines`). The
+files start with the name of the run (`b3` for B3, `h1_e60` for a run called that, and so on):
 
 - `b3_curves.csv`: the F1 curve of the model, one row per threshold (mode "model");
 - `b3_areas.csv`: every area scored on its own at the frozen threshold;
@@ -18,9 +19,11 @@ within a few thousandths. If they do not, the data or the enlargement factor is 
 one the run used.
 
 Only the train and val areas can be scored here; the test areas are refused. Run it from the
-project root, after downloading the whole `models/b3` folder from where it was trained:
+project root, after downloading the whole `models/<name>` folder from where it was trained:
 
-    python -m geochange.modeling.report --checkpoint-dir models/b3
+    python -m geochange.modeling.report --name h1_e60 --title "Hybrid CNN-Transformer"
+
+It reads `models/<name>` and writes `reports/<name>`; without `--name` it means B3.
 
 Scoring the val areas (3,584 patches) on a computer without a GPU takes a few minutes.
 """
@@ -39,10 +42,9 @@ from geochange.figures import curve_figure, training_figure
 from geochange.loader import CHANGES_DIR, EXPECTED_MASK_FILES, IMAGES_DIR, PatchDataset
 from geochange.modeling.train import load_checkpoint, score_model
 
-B3_DIR = REPORTS_DIR / "b3"
+B3_NAME = "b3"
+B3_TITLE = "B3, Siamese U-Net"
 REFERENCE_LABELS = {"abs": "B1 plain difference", "matched": "B1 matched difference"}
-CURVE_TITLE = "B3, Siamese U-Net: F1 against the threshold"
-TRAINING_TITLE = "B3, Siamese U-Net: training"
 AGREEMENT_TOLERANCE = 0.005  # our choice: a few thousandths of F1 cover CPU against GPU rounding
 
 
@@ -82,6 +84,8 @@ def make_report(
     figures_dir,
     *,
     references=None,
+    name=B3_NAME,
+    title=B3_TITLE,
     batch_size=8,
     workers=0,
     device="cpu",
@@ -94,8 +98,11 @@ def make_report(
     a label to a val F1 to draw in the training figure. The number of bins is the one the run was
     trained with, so a threshold means the same thing everywhere.
 
-    Returns {"frozen": what was written to `b3_threshold.json`, "recorded_f1": the val F1 that
-    training recorded for this checkpoint, "agrees": whether the F1 found here matches it}.
+    `name` starts the name of every file written (`<name>_curves.csv` and so on) and `title`
+    heads the two figures, so any run can be reported, not only B3.
+
+    Returns {"frozen": what was written to `<name>_threshold.json`, "recorded_f1": the val F1
+    that training recorded for this checkpoint, "agrees": whether the F1 found here matches it}.
     """
     if not history:
         raise ValueError("the history is empty: there is nothing to report on")
@@ -140,17 +147,20 @@ def make_report(
     }
 
     out_dir, figures_dir = Path(out_dir), Path(figures_dir)
-    write_table(curves, out_dir / "b3_curves.csv")
-    write_table(areas, out_dir / "b3_areas.csv")
-    (out_dir / "b3_threshold.json").write_text(json.dumps(frozen, indent=2) + "\n")
+    write_table(curves, out_dir / f"{name}_curves.csv")
+    write_table(areas, out_dir / f"{name}_areas.csv")
+    (out_dir / f"{name}_threshold.json").write_text(json.dumps(frozen, indent=2) + "\n")
     curve_figure(
         curves,
         {"model": frozen["model"]["threshold"]},
-        figures_dir / "b3_curves.png",
-        title=CURVE_TITLE,
+        figures_dir / f"{name}_curves.png",
+        title=f"{title}: F1 against the threshold",
     )
     training_figure(
-        history, figures_dir / "b3_training.png", references=references, title=TRAINING_TITLE
+        history,
+        figures_dir / f"{name}_training.png",
+        references=references,
+        title=f"{title}: training",
     )
     return {
         "frozen": frozen,
@@ -160,13 +170,21 @@ def make_report(
 
 
 def main(
+    name: Annotated[
+        str, typer.Option(help="The run: names its folders and every file written")
+    ] = B3_NAME,
+    title: Annotated[str, typer.Option(help="Heads the two figures")] = B3_TITLE,
     checkpoint_dir: Annotated[
-        Path, typer.Option(help="Folder with the checkpoints and history.csv")
-    ] = MODELS_DIR / "b3",
+        Path | None,
+        typer.Option(help="Folder with the checkpoints and history.csv (default: models/<name>)"),
+    ] = None,
     checkpoint: Annotated[str, typer.Option(help="Which checkpoint in that folder")] = "best.pt",
     out_dir: Annotated[
-        Path, typer.Option(help="Folder for the tables and the frozen threshold")
-    ] = B3_DIR,
+        Path | None,
+        typer.Option(
+            help="Folder for the tables and the frozen threshold (default: reports/<name>)"
+        ),
+    ] = None,
     figures_dir: Annotated[Path, typer.Option(help="Folder for the two figures")] = FIGURES_DIR,
     references_file: Annotated[
         Path, typer.Option(help="B1's frozen-threshold file, for the reference lines")
@@ -185,11 +203,13 @@ def main(
     batch_size: Annotated[int, typer.Option(help="Patches per batch")] = 8,
     workers: Annotated[int, typer.Option(help="Data loading processes")] = 0,
 ):
-    """Score a B3 checkpoint, freeze its threshold on val, and write the tables and figures."""
+    """Score a checkpoint, freeze its threshold on val, and write the tables and figures."""
+    checkpoint_dir = MODELS_DIR / name if checkpoint_dir is None else checkpoint_dir
+    out_dir = REPORTS_DIR / name if out_dir is None else out_dir
     weights = checkpoint_dir / checkpoint
     if not weights.is_file():
         typer.echo(
-            f"No checkpoint {checkpoint} in {checkpoint_dir}: download the models/b3 folder."
+            f"No checkpoint {checkpoint} in {checkpoint_dir}: download the models/{name} folder."
         )
         raise typer.Exit(1)
     history_file = checkpoint_dir / "history.csv"
@@ -221,6 +241,8 @@ def main(
         out_dir,
         figures_dir,
         references=read_references(references_file),
+        name=name,
+        title=title,
         batch_size=batch_size,
         workers=workers,
         device=device,
