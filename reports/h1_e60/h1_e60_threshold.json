@@ -1,0 +1,12 @@
+{
+  "model": {
+    "threshold": 0.265,
+    "chosen_on": "val",
+    "precision": 0.3702903249045458,
+    "recall": 0.305882965547253,
+    "f1": 0.33501915646380437,
+    "iou": 0.2012150216408909,
+    "epoch": 53,
+    "checkpoint": "best.pt"
+  }
+}
