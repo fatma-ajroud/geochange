@@ -1,0 +1,27 @@
+{
+  "split": "test",
+  "name": "b3_e60",
+  "epoch": 42,
+  "checkpoint": "best.pt",
+  "val": {
+    "threshold": 0.868,
+    "chosen_on": "val",
+    "precision": 0.3689159863594089,
+    "recall": 0.30539944432253097,
+    "f1": 0.3341662732585587,
+    "iou": 0.20060001661283783,
+    "epoch": 42,
+    "checkpoint": "best.pt"
+  },
+  "threshold": 0.868,
+  "chosen_on": "val",
+  "precision": 0.3456104779883008,
+  "recall": 0.20218796781309564,
+  "f1": 0.2551240542391076,
+  "iou": 0.146213290898371,
+  "tp": 74149,
+  "fp": 140396,
+  "fn": 292584,
+  "patches": 4208,
+  "areas": 8
+}
