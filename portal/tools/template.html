@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoChange: see a city grow, from space</title>
+<meta name="description" content="A neural network compares two satellite photos and flags the new buildings. Explore 16 areas and see how far to trust it.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body>
+<header class="bar" id="bar">
+  <div class="container bar-row">
+    <a class="brand" href="#top">GeoChange</a>
+    <nav class="nav-control" aria-label="Sections">
+      <a class="pill" href="#why">Challenge</a>
+      <a class="pill" href="#map">Map</a>
+      <a class="pill" href="#explore">Explorer</a>
+      <a class="pill" href="#trust">Results</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<section class="hero" aria-labelledby="hero-title">
+  <div class="container">
+    <div class="stage swipe-frame" id="swipe">
+      <img class="swipe-after" src="{{HERO_AFTER}}" width="1024" height="1023" alt="Satellite photo of the area in {{HERO_AFTER_LABEL}}, with many more buildings">
+      <img class="swipe-before" src="{{HERO_BEFORE}}" width="1024" height="1023" alt="Satellite photo of the same area in {{HERO_BEFORE_LABEL}}, with fewer buildings">
+      <input class="swipe-range" id="swipe-range" type="range" min="0" max="100" value="50" aria-label="Slide to compare {{HERO_BEFORE_LABEL}} with {{HERO_AFTER_LABEL}}">
+      <span class="swipe-line" aria-hidden="true"></span>
+      <span class="swipe-control" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg></span>
+      <span class="stage-shade" aria-hidden="true"></span>
+      <div class="stage-copy">
+        <h1 id="hero-title">See a city grow, from space.</h1>
+        <p class="lead">Two photos, two years apart. A neural network flags the new buildings.</p>
+        <p class="actions"><a class="btn btn-primary" href="#explore">Open the demo<span class="btn-dot" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M8 7h9v9"/></svg></span></a></p>
+      </div>
+      <span class="swipe-tag swipe-tag-left">{{HERO_BEFORE_LABEL}}</span>
+      <span class="swipe-tag swipe-tag-right">{{HERO_AFTER_LABEL}}</span>
+    </div>
+  </div>
+</section>
+
+<section class="section pad-m" id="why" aria-labelledby="why-title">
+  <div class="container">
+    <div class="head">
+      <h2 id="why-title">Why watching cities matters</h2>
+      <p class="lead">Building maps help estimate where people live. Satellite photos can keep them up to date.</p>
+    </div>
+    <div class="kpis">
+      <article class="card kpi">
+        <p class="label">City dwellers, 2018 to 2050</p>
+        <p class="figure figure-big">55% to 68%</p>
+        <p class="src"><a href="https://population.un.org/wup/publications/Files/WUP2018-KeyFacts.pdf">UN DESA, 2018</a></p>
+      </article>
+      <article class="card kpi">
+        <p class="label">Live in slums or informal settlements, 2024</p>
+        <p class="figure figure-big">1.16<span class="unit">&nbsp;billion</span></p>
+        <p class="src"><a href="https://unhabitat.org/sites/default/files/2026/07/2026_-_sdg11_key_facts_and_messages.pdf">UN-Habitat, 2026</a></p>
+      </article>
+      <article class="card kpi">
+        <p class="label">Countries without effective civil registration</p>
+        <p class="figure figure-big">100+</p>
+        <p class="src">SpaceNet 7: <a href="https://arxiv.org/abs/2102.04420">dataset</a>, <a href="https://arxiv.org/abs/2102.11958">challenge</a></p>
+      </article>
+    </div>
+    <div class="card task" id="task" data-area="{{HERO_SHORT}}">
+      <div class="task-copy">
+        <h3>The task</h3>
+        <p class="lead">Given two photos of one place, flag every pixel that holds a new building.</p>
+        <p class="task-fact"><span class="figure figure-mid">{{HERO_NUMBER}}<span class="unit">&nbsp;m²</span></span><span class="label">of new buildings in two years here, in {{HERO_COUNTRY}}</span></p>
+      </div>
+      <div class="task-flow">
+        <figure><img src="{{HERO_BEFORE}}" width="1024" height="1023" alt="Earlier photo of area {{HERO_SHORT}}" loading="lazy"><figcaption>Earlier</figcaption></figure>
+        <figure><img src="{{HERO_AFTER}}" width="1024" height="1023" alt="Later photo of area {{HERO_SHORT}}" loading="lazy"><figcaption>Later</figcaption></figure>
+        <figure id="task-flags" hidden><canvas width="1024" height="1023" role="img" aria-label="The later photo with the network's flags and the real new buildings painted on top"></canvas><figcaption>Flags</figcaption></figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section pad-l" id="map" aria-labelledby="map-title">
+  <div class="container">
+    <div class="head">
+      <h2 id="map-title">{{MAP_HEADING}}</h2>
+      <p class="lead">Pick a pin to open that area.</p>
+    </div>
+    <div class="card map-card">
+      <div class="map-tile">{{MAP}}</div>
+      <div class="map-foot">
+        <p class="map-read" id="map-read" aria-live="polite">Test areas are held out. Tuning areas are not.</p>
+        <ul class="keys">
+          <li><span class="swatch swatch-test"></span>Test area</li>
+          <li><span class="swatch swatch-val"></span>Tuning area</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="explore" aria-labelledby="ex-title">
+  <div class="container">
+    <div class="head">
+      <h2 id="ex-title">Explore every step</h2>
+      <p class="lead">Compare what the network flags with the real new buildings, three months at a time.</p>
+    </div>
+    <div class="ex" id="explorer">
+      <noscript><p class="lead">This part needs JavaScript.</p></noscript>
+      <div class="card ex-tools">
+        <label class="field field-wide"><span>Area</span><select id="ex-area"></select></label>
+        <div class="field field-wide"><span id="ex-model-label">Network</span><div class="seg-control" id="ex-model" role="radiogroup" aria-labelledby="ex-model-label"></div></div>
+        <div class="field"><span id="ex-scope-label">Period</span>
+          <div class="seg-control" role="radiogroup" aria-labelledby="ex-scope-label">
+            <label><input type="radio" name="ex-scope" value="step"><span>One step</span></label>
+            <label><input type="radio" name="ex-scope" value="whole" checked><span>Whole period</span></label>
+          </div>
+        </div>
+        <div class="field"><span id="ex-photo-label">Photo</span>
+          <div class="seg-control" role="radiogroup" aria-labelledby="ex-photo-label">
+            <label><input type="radio" name="ex-photo" value="before"><span>Earlier</span></label>
+            <label><input type="radio" name="ex-photo" value="after" checked><span>Later</span></label>
+          </div>
+        </div>
+        <div class="field field-wide" id="ex-step-field"><label for="ex-step"><span id="ex-step-text">Step</span></label><input class="slide" id="ex-step" type="range" min="0" max="0" value="0"></div>
+        <fieldset class="field field-wide"><legend>Layers</legend>
+          <div class="chips">
+            <label class="chip"><input type="checkbox" id="ly-truth" checked><span>Real new buildings</span></label>
+            <label class="chip"><input type="checkbox" id="ly-flags" checked><span>Network flags</span></label>
+            <label class="chip"><input type="checkbox" id="ly-ignored"><span>Unusable pixels</span></label>
+          </div>
+        </fieldset>
+      </div>
+      <dl class="ex-stats" id="ex-nums" aria-live="polite"></dl>
+      <div class="card ex-view">
+        <button class="ex-frame" id="ex-frame" type="button" aria-pressed="false" aria-label="Satellite photo with the chosen layers painted on top. Activate to zoom in."><canvas class="ex-canvas map-data" id="ex-canvas" width="1024" height="1023" aria-hidden="true"></canvas></button>
+        <div class="view-foot">
+          <p class="note">Point at the picture to zoom.</p>
+          <ul class="keys" aria-label="Colour key">
+            <li><span class="swatch swatch-missed"></span>Real, not found</li>
+            <li><span class="swatch swatch-found"></span>Real, found</li>
+            <li><span class="swatch swatch-extra"></span>Flagged, not real</li>
+            <li><span class="swatch swatch-ignored"></span>Unusable</li>
+          </ul>
+        </div>
+      </div>
+      <div class="card ex-chart">
+        <p class="label" id="ex-chart-title">Real and flagged area over time, m²</p>
+        <svg class="chart map-data" id="ex-chart" viewBox="0 0 560 240" role="img" aria-labelledby="ex-chart-title"></svg>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section pad-l" id="trust" aria-labelledby="trust-title">
+  <div class="container">
+    <div class="head"><h2 id="trust-title">How far to trust it</h2></div>
+    <div class="trust">
+      <div class="card">{{TRUST_TABLE}}</div>
+      <div class="card card-soft caveat">
+        <p>{{CAVEAT}}</p>
+      </div>
+    </div>
+    <ul class="limits">
+      <li>Scored by pixel, not by building. One pixel covers {{PIXEL_RANGE}} m².</li>
+      <li>Eight test areas, one run per network. Predictions are precomputed.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer class="close">
+  <div class="container close-row">
+    <a class="brand" href="#top">GeoChange</a>
+    <p class="credits" data-credits>Imagery: Planet Labs via SpaceNet 7, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>, recompressed. Map: <a href="https://www.naturalearthdata.com/">Natural Earth</a>. Figures: UN DESA, UN-Habitat and the SpaceNet authors.</p>
+  </div>
+</footer>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
